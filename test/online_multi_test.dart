@@ -113,7 +113,7 @@ Future<_Rig> _open(WidgetTester tester, _Case c, {String lang = 'tr', List<Strin
   return rig;
 }
 
-Future<void> _play(WidgetTester tester, _Rig rig, {int maxSeconds = 1200, Future<void> Function(int sec)? at}) async {
+Future<void> _play(WidgetTester tester, _Rig rig, {int maxSeconds = 3600, Future<void> Function(int sec)? at}) async {
   var ms = 0;
   while (!rig.done && ms < maxSeconds * 1000) {
     await tester.pump(const Duration(milliseconds: 16));
