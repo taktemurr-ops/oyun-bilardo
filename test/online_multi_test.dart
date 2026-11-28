@@ -113,18 +113,19 @@ Future<_Rig> _open(WidgetTester tester, _Case c, {String lang = 'tr', List<Strin
   return rig;
 }
 
-Future<void> _play(WidgetTester tester, _Rig rig, {int maxSeconds = 1800, Future<void> Function(int sec)? at}) async {
+Future<void> _play(WidgetTester tester, _Rig rig, {int maxSeconds = 1200, Future<void> Function(int sec)? at}) async {
   var ms = 0;
   while (!rig.done && ms < maxSeconds * 1000) {
-    await tester.pump(const Duration(milliseconds: 50));
-    ms += 50;
+    await tester.pump(const Duration(milliseconds: 16));
+    ms += 16;
     if (rig.stale.isNotEmpty) {
       rig.stale.clear();
       await tester.pumpWidget(rig.build());
     }
-    if (at != null && ms % 1000 == 0) await at(ms ~/ 1000);
+    if (at != null && ms % 1000 < 16) await at(ms ~/ 1000);
   }
-  expect(rig.done, isTrue, reason: '${rig.c.name}: maç ${maxSeconds}s içinde bitmedi (hamle: ${rig.t.moveCount})');
+  final info = [for (final e in find.byType(PoolDuelView).evaluate()) ((e as StatefulElement).state as dynamic).debugInfo];
+  expect(rig.done, isTrue, reason: '${rig.c.name}: maç ${maxSeconds}s içinde bitmedi (hamle: ${rig.t.moveCount}) sonuç=${rig.results.map((r) => r?.won)} $info');
   // Ayrışma denetimi: iki cihaz aynı maçı gördüyse ikisi birden kazanmış olamaz.
   final won = rig.results.where((r) => r!.won).length;
   expect(won, lessThanOrEqualTo(1), reason: '${rig.c.name}: iki cihaz da kazandığını gördü (ayrışma)');

@@ -671,6 +671,11 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
 
   double _lastVx = 0, _lastVy = 0;
 
+  /// Test teşhisi.
+  @visibleForTesting
+  String get debugInfo =>
+      'me=$me turn=${match.turn} winner=${match.winner} anim=$_animating done=$_done queue=${_queue.length} moves=$_moves oppBot=$_oppIsBot timed=$_timed left=$_timeLeft';
+
   bool get _canAct => !_animating && !_done && match.turn == me && match.winner < 0;
 
   void _shoot() {
