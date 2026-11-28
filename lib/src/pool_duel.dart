@@ -437,6 +437,10 @@ class PoolDuelView extends StatefulWidget {
   final ShotLevel level;
   const PoolDuelView({super.key, required this.ctx, required this.level});
 
+  /// Testler: bu cihazın oyuncusunu da yapay zekâ oynar (çok istemcili maç testi).
+  @visibleForTesting
+  static bool autopilot = false;
+
   @override
   State<PoolDuelView> createState() => _PoolDuelViewState();
 }
@@ -449,7 +453,8 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
   late final SeededRandom _botRng;
   StreamSubscription<(int, String)>? _sub;
   final List<String> _queue = [];
-  final Stopwatch _clock = Stopwatch()..start();
+  /// Kare saatinden (Ticker) geçen süre: atış saati testlerde sahte zamanla da işler.
+  int _clockMs = 0;
 
   late final int me;
   late final int opp;
@@ -522,13 +527,14 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
 
   bool get _oppIsBot => !_remoteOpp || (link?.dropped.contains(opp) ?? false);
 
-  int get _now => _clock.elapsedMilliseconds;
+  int get _now => _clockMs;
 
   /// Atış saatinde kalan süre (ms).
   int get _timeLeft => kPoolShotSeconds * 1000 - (_now - _turnAt);
 
-  void _onFrame(Duration _) {
+  void _onFrame(Duration t) {
     if (!mounted) return;
+    _clockMs = t.inMilliseconds;
     if (sim.flashTicks > 0) sim.flashTicks--;
     if (_animating) {
       _steps++;
@@ -566,6 +572,18 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
         _moves++;
         sim.say('FOUL');
         widget.ctx.sfx(Sfx.error);
+      }
+      if (PoolDuelView.autopilot && !_botBusy && match.turn == me && !_done) {
+        _botBusy = true;
+        Future.delayed(const Duration(milliseconds: 700), () {
+          _botBusy = false;
+          if (!mounted || _done || _animating || match.turn != me) return;
+          final v = poolBotShot(sim.balls, match, me, widget.level.difficulty, _botRng);
+          _lastVx = v.$1;
+          _lastVy = v.$2;
+          _shots++;
+          _start(me, v.$1, v.$2, v.$3, v.$4);
+        });
       }
       if (_timed) setState(() {});
       return;
