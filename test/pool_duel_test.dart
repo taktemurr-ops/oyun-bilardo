@@ -16,6 +16,7 @@ class FakeLink implements MatchLink {
   final List<(int, String)> history;
   final StreamController<(int, String)> ctrl = StreamController.broadcast();
   final List<String> sent = [];
+  final List<int?> sentAs = [];
   @override
   final Set<int> dropped = {};
   int? winner;
@@ -29,7 +30,10 @@ class FakeLink implements MatchLink {
   @override
   Stream<(int, String)> get moves => ctrl.stream;
   @override
-  Future<void> send(String move, {int? asSeat}) async => sent.add(move);
+  Future<void> send(String move, {int? asSeat}) async {
+    sent.add(move);
+    sentAs.add(asSeat);
+  }
   @override
   Future<void> finish(int winner, {bool? iWon}) async => this.winner = winner;
 }
@@ -275,6 +279,22 @@ void main() {
     for (var i = 0; i < 1300; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('çevrimiçi: kopan rakibin yerine oynanan bot vuruşu masaya yazılır (geri dönünce geçmişte olur)', (tester) async {
+    final gl = rules.build(planner.run(GameModeId.online, 5, difficulty: 4));
+    final link = FakeLink(1)..dropped.add(0);
+    final out = <RoundResult>[];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: bilardoConfig.buildPlay(ctxFor(gl, out, link: link)))));
+    for (var i = 0; i < 1300 && link.sent.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(link.sent, isNotEmpty, reason: 'bot vuruşu yazılmadı');
+    expect(link.sentAs.first, 0, reason: 'kopan koltuk adına');
+    expect(PoolShot.decode(link.sent.first), isNotNull);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 2));

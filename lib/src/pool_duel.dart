@@ -590,6 +590,8 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
         }
         final v = poolBotShot(sim.balls, match, opp, widget.level.difficulty, _botRng);
         _botBusy = false;
+        _lastVx = v.$1;
+        _lastVy = v.$2;
         _start(opp, v.$1, v.$2, v.$3, v.$4);
       });
     }
@@ -635,9 +637,13 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
       o = PoolOutcome(_first, List<int>.of(_ids), rail: _rail);
       final layout = poolLayout(sim.balls);
       applyPoolLayout(sim.balls, layout);
-      if (_shooter == me && _remoteOpp) {
+      final l = link;
+      // Bağlantısı kopan rakibin yerine oynanan bot vuruşu da masaya yazılır:
+      // rakip geri dönünce (uygulama kapanıp açılınca) geçmişte bu vuruşlar da
+      // olur; eskiden yazılmıyordu ve dönen oyuncunun masası ayrışıyordu.
+      if (l != null && _remoteOpp && (_shooter == me || (_shooter == opp && l.dropped.contains(opp)))) {
         final msg = PoolShot(_lastVx, _lastVy, _cx, _cy, o.first, o.ids, layout, rail: o.rail).encode();
-        unawaited(link!.send(msg).catchError((Object _) {}));
+        unawaited((_shooter == me ? l.send(msg) : l.send(msg, asSeat: opp)).catchError((Object _) {}));
       }
     }
     match.apply(_shooter, o, sim.balls);
