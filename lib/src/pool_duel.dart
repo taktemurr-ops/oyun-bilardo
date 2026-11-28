@@ -37,18 +37,21 @@ class PoolShot {
   final int first;
   final List<int> ids;
   final String layout;
-  const PoolShot(this.vx, this.vy, this.cx, this.cy, this.first, this.ids, this.layout);
+
+  /// İlk değişten sonra bir top banda değdi mi (ya da top girdi mi).
+  final bool rail;
+  const PoolShot(this.vx, this.vy, this.cx, this.cy, this.first, this.ids, this.layout, {this.rail = true});
 
   int get potted => ids.where((i) => i != 0).length;
   bool get scratch => ids.contains(0);
-  PoolOutcome get outcome => PoolOutcome(first, ids);
+  PoolOutcome get outcome => PoolOutcome(first, ids, rail: rail);
 
-  String encode() => 'S:$vx|$vy|$cx|$cy|$first|${ids.join(',')}|$layout';
+  String encode() => 'S:$vx|$vy|$cx|$cy|$first|${ids.join(',')}|$layout${rail ? '' : '|0'}';
 
   static PoolShot? decode(String m) {
     if (!m.startsWith('S:')) return null;
     final p = m.substring(2).split('|');
-    if (p.length != 7) return null;
+    if (p.length != 7 && p.length != 8) return null;
     final vx = double.tryParse(p[0]), vy = double.tryParse(p[1]);
     final cx = double.tryParse(p[2]), cy = double.tryParse(p[3]);
     final first = int.tryParse(p[4]);
@@ -62,7 +65,7 @@ class PoolShot {
         ids.add(v);
       }
     }
-    return PoolShot(vx, vy, cx, cy, first, ids, p[6]);
+    return PoolShot(vx, vy, cx, cy, first, ids, p[6], rail: p.length == 7 || p[7] != '0');
   }
 }
 
@@ -132,10 +135,18 @@ void rackPool(List<Disc> balls, int seed) {
   }
 }
 
+/// Beyaz top (elde top) buraya konabilir mi: masada, cep ağzında değil,
+/// başka topa değmiyor.
+bool poolSpotFree(List<Disc> balls, Disc me, double x, double y) => _free(balls, me, x, y);
+
 bool _free(List<Disc> balls, Disc me, double x, double y) {
   for (final b in balls) {
     if (identical(b, me) || !b.live) continue;
     if ((b.x - x) * (b.x - x) + (b.y - y) * (b.y - y) < (kPoolR * 2 + 2) * (kPoolR * 2 + 2)) return false;
+  }
+  // Cebin ağzına konan top atışta hemen düşer: cep çevresi yasak.
+  for (final p in kPockets) {
+    if ((p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y) < (kPocketR + 4) * (kPocketR + 4)) return false;
   }
   return x >= kTable.l + kPoolR && x <= kTable.r - kPoolR && y >= kTable.t + kPoolR && y <= kTable.b - kPoolR;
 }
@@ -180,7 +191,10 @@ void respotEight(List<Disc> balls) {
 class PoolOutcome {
   final int first;
   final List<int> ids;
-  const PoolOutcome(this.first, this.ids);
+
+  /// İlk değişten sonra herhangi bir top (beyaz dahil) banda değdi mi.
+  final bool rail;
+  const PoolOutcome(this.first, this.ids, {this.rail = true});
   bool get scratch => ids.contains(0);
 }
 
@@ -190,6 +204,7 @@ PoolOutcome resolvePoolShot(List<Disc> balls, double vx, double vy) {
     ..vx = vx
     ..vy = vy;
   var first = 0;
+  var rail = false;
   final ids = <int>[];
   for (var t = 0; t < kPoolMaxSteps; t++) {
     final moving = PoolSim.stepTable(balls, (b) => ids.add(b.id), (a, b) {
@@ -199,6 +214,8 @@ PoolOutcome resolvePoolShot(List<Disc> balls, double vx, double vy) {
       } else if (b.id == 0) {
         first = a.id;
       }
+    }, (_) {
+      if (first != 0) rail = true;
     });
     if (!moving) break;
   }
@@ -207,7 +224,7 @@ PoolOutcome resolvePoolShot(List<Disc> balls, double vx, double vy) {
       ..vx = 0
       ..vy = 0;
   }
-  return PoolOutcome(first, ids);
+  return PoolOutcome(first, ids, rail: rail);
 }
 
 /// Maç durumu (iki cihazda aynı): sıra, gruplar, elde top, kazanan.
@@ -266,6 +283,9 @@ class PoolScore {
     final ownNow = g < 0 ? 0 : o.ids.where((id) => poolGroupOf(id) == g).length;
     final wasOnEight = g >= 0 && left(balls, g) + ownNow == 0;
     var foul = o.scratch || o.first == 0;
+    // Bant yok: ilk değişten sonra hiçbir top cebe girmedi ve hiçbir top
+    // banda değmedi (WPA kuralı; popüler mobil 8 topta da faul). Açılışta değil.
+    if (!foul && !breakShot && !o.rail && !o.ids.any((id) => id != 0)) foul = true;
     if (!foul) {
       if (g < 0) {
         foul = o.first == 8;
@@ -441,6 +461,7 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
   int _steps = 0;
   int _shooter = 0;
   int _first = 0;
+  bool _rail = false;
   final List<int> _ids = [];
   PoolShot? _incoming;
   bool _botBusy = false;
@@ -521,6 +542,8 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
         } else if (b.id == 0) {
           _first = a.id;
         }
+      }, (_) {
+        if (_first != 0) _rail = true;
       });
       if (!moving || _steps >= kPoolMaxSteps) _shotDone();
       setState(() {});
@@ -577,6 +600,7 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
     _shooter = shooter;
     _moves++;
     _first = 0;
+    _rail = false;
     _ids.clear();
     _steps = 0;
     _incoming = incoming;
@@ -608,11 +632,11 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
       applyPoolLayout(sim.balls, inc.layout);
       o = inc.outcome;
     } else {
-      o = PoolOutcome(_first, List<int>.of(_ids));
+      o = PoolOutcome(_first, List<int>.of(_ids), rail: _rail);
       final layout = poolLayout(sim.balls);
       applyPoolLayout(sim.balls, layout);
       if (_shooter == me && _remoteOpp) {
-        final msg = PoolShot(_lastVx, _lastVy, _cx, _cy, o.first, o.ids, layout).encode();
+        final msg = PoolShot(_lastVx, _lastVy, _cx, _cy, o.first, o.ids, layout, rail: o.rail).encode();
         unawaited(link!.send(msg).catchError((Object _) {}));
       }
     }

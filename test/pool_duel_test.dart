@@ -211,7 +211,7 @@ void main() {
           ..live = true;
         final o = resolvePoolShot(dev[shooter], v.$1, v.$2);
         final layout = poolLayout(dev[shooter]);
-        final msg = PoolShot(v.$1, v.$2, v.$3, v.$4, o.first, o.ids, layout).encode();
+        final msg = PoolShot(v.$1, v.$2, v.$3, v.$4, o.first, o.ids, layout, rail: o.rail).encode();
         applyPoolLayout(dev[shooter], layout);
         score[shooter].apply(shooter, o, dev[shooter]);
         // Karşı cihaz aynı atışı oynatır, sonra dizilime oturur.

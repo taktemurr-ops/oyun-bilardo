@@ -658,7 +658,8 @@ class PoolSim extends ShotSim {
 
   /// Physics tick; returns true while anything moves. Pots are reported via
   /// [onPot], ball-ball contacts via [onHit].
-  static bool stepTable(List<Disc> bs, void Function(Disc) onPot, [void Function(Disc a, Disc b)? onHit]) {
+  /// [onRail]: top banda değdi (8 top "bant yok" faulü için).
+  static bool stepTable(List<Disc> bs, void Function(Disc) onPot, [void Function(Disc a, Disc b)? onHit, void Function(Disc)? onRail]) {
     for (var s = 0; s < 2; s++) {
       for (final b in bs) {
         if (!b.live) continue;
@@ -685,7 +686,11 @@ class PoolSim extends ShotSim {
             break;
           }
         }
-        if (b.live) DiscWorld.collideBounds(b, kTable, 0.8);
+        if (b.live) {
+          final hx = b.x, hy = b.y;
+          DiscWorld.collideBounds(b, kTable, 0.8);
+          if (onRail != null && (b.x != hx || b.y != hy)) onRail(b);
+        }
       }
     }
     var moving = false;
