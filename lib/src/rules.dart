@@ -8,6 +8,11 @@ class PoolRules extends ArcadeRules<ShotLevel> {
   @override
   String get gameId => 'oyun-bilardo';
 
+  /// 2: 8 için cep söyleme (atış mesajında cep alanı) — eski sürümle aynı
+  /// masaya oturulmaz.
+  @override
+  int get onlineVersion => 2;
+
   @override
   List<String> get optionalMechanics => const [];
 

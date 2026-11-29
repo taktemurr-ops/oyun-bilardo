@@ -25,6 +25,12 @@ import 'shot_view.dart';
 /// 8'i grubu bitmeden ya da faulle sokan kaybeder; kurallara uygun sokan
 /// kazanır. Açılışta giren 8 yerine konur. Çevrimiçi masada atış saati var.
 ///
+/// 8 için cep söyleme (WPA Dünya Standart Kuralları, 8 top: "the shooter must
+/// call the pocket for the 8-ball"; 8'i söylenmemiş cebe sokan kaybeder):
+/// 8'e oynayan oyuncu atıştan önce cebi seçer (en yakın cep önceden seçili
+/// gelir, başka cebe dokunarak değiştirilir). Söylenen cep atışla birlikte
+/// gönderilir.
+///
 /// Çevrimiçi eşitleme: atışı yapan cihaz atışı kendi masasında çözer, sonucu
 /// tek hamlede gönderir: "S:<vx>|<vy>|<beyaz x>|<beyaz y>|<ilk değilen>|
 /// <cebe girenler>|<son dizilim>". Karşı cihaz beyazı aynı yere koyup aynı
@@ -40,18 +46,21 @@ class PoolShot {
 
   /// İlk değişten sonra bir top banda değdi mi (ya da top girdi mi).
   final bool rail;
-  const PoolShot(this.vx, this.vy, this.cx, this.cy, this.first, this.ids, this.layout, {this.rail = true});
+
+  /// 8 için söylenen cep (kPockets sırası); -1 söylenmedi.
+  final int call;
+  const PoolShot(this.vx, this.vy, this.cx, this.cy, this.first, this.ids, this.layout, {this.rail = true, this.call = -1});
 
   int get potted => ids.where((i) => i != 0).length;
   bool get scratch => ids.contains(0);
   PoolOutcome get outcome => PoolOutcome(first, ids, rail: rail);
 
-  String encode() => 'S:$vx|$vy|$cx|$cy|$first|${ids.join(',')}|$layout${rail ? '' : '|0'}';
+  String encode() => 'S:$vx|$vy|$cx|$cy|$first|${ids.join(',')}|$layout${rail ? '' : '|0'}${call >= 0 ? '|c$call' : ''}';
 
   static PoolShot? decode(String m) {
     if (!m.startsWith('S:')) return null;
     final p = m.substring(2).split('|');
-    if (p.length != 7 && p.length != 8) return null;
+    if (p.length < 7 || p.length > 9) return null;
     final vx = double.tryParse(p[0]), vy = double.tryParse(p[1]);
     final cx = double.tryParse(p[2]), cy = double.tryParse(p[3]);
     final first = int.tryParse(p[4]);
@@ -65,7 +74,12 @@ class PoolShot {
         ids.add(v);
       }
     }
-    return PoolShot(vx, vy, cx, cy, first, ids, p[6], rail: p.length == 7 || p[7] != '0');
+    var call = -1;
+    if (p.length >= 8 && p.last.startsWith('c')) {
+      call = int.tryParse(p.last.substring(1)) ?? -2;
+      if (call < 0 || call >= kPockets.length) return null;
+    }
+    return PoolShot(vx, vy, cx, cy, first, ids, p[6], rail: p.length == 7 || p[7] != '0', call: call);
   }
 }
 
@@ -102,6 +116,21 @@ bool applyPoolLayout(List<Disc> balls, String layout) {
 
 /// Bir atışın en çok adım sayısı (iki cihazda aynı).
 const kPoolMaxSteps = 1200;
+
+/// Cebe giren topun cebi: duruşu en yakın cep (kPockets sırası).
+int pocketOf(Disc b) {
+  var best = 0;
+  var bd = 1e18;
+  for (var i = 0; i < kPockets.length; i++) {
+    final dx = b.x - kPockets[i][0], dy = b.y - kPockets[i][1];
+    final d = dx * dx + dy * dy;
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
 
 /// Topun grubu: 0 düz (1-7), 1 çizgili (9-15), -1 beyaz ya da 8.
 int poolGroupOf(int id) => id <= 0 || id == 8 ? -1 : (id < 8 ? 0 : 1);
@@ -240,7 +269,12 @@ class PoolScore {
   /// Son atışın ekranda gösterilecek kısa sonucu.
   String last = '';
 
+  /// Bu atışta 8 için söylenen cep; -1 söylenmedi (eski sürüm atışı: cep
+  /// denetlenmez). Her atıştan sonra sıfırlanır.
+  int called = -1;
+
   PoolScore copy() => PoolScore()
+    ..called = called
     ..turn = turn
     ..group0 = group0
     ..winner = winner
@@ -295,12 +329,16 @@ class PoolScore {
         foul = poolGroupOf(o.first) != g;
       }
     }
+    final call = called;
+    called = -1;
     if (o.ids.contains(8)) {
       if (breakShot) {
         respotEight(balls);
       } else {
-        winner = wasOnEight && !foul ? shooter : other;
-        last = '8!';
+        final eight = balls.firstWhere((b) => b.id == 8);
+        final pocketOk = call < 0 || pocketOf(eight) == call;
+        winner = wasOnEight && !foul && pocketOk ? shooter : other;
+        last = wasOnEight && !foul && !pocketOk ? 'CALL' : '8!';
         if (!balls[0].live) respotCue(balls);
         return;
       }
@@ -339,7 +377,8 @@ class PoolScore {
 /// Bilgisayar rakibi: kurallara uygun topları ve cepleri dener, birkaç
 /// atışı masada çözüp en iyisini seçer; elde top varsa beyazı da yerleştirir.
 /// [d] 1..10: yüksek zorlukta daha az sapma. Döner: (vx, vy, beyaz x, beyaz y).
-(double, double, double, double) poolBotShot(List<Disc> balls, PoolScore m, int seat, int d, SeededRandom r) {
+/// Beşinci değer: 8'e oynuyorsa söylenen cep (yoksa -1).
+(double, double, double, double, int) poolBotShot(List<Disc> balls, PoolScore m, int seat, int d, SeededRandom r) {
   final cue = balls[0];
   final spots = <(double, double)>[(cue.x, cue.y)];
   if (m.ballInHand) {
@@ -357,9 +396,10 @@ class PoolScore {
   }
   final before = m.potted(balls, seat);
   var bestScore = -1e9;
-  var best = (-math.pi / 2, 0.6, cue.x, cue.y);
+  final onEight = m.onEight(balls, seat);
+  var best = (-math.pi / 2, 0.6, cue.x, cue.y, -1);
   for (final sp in spots) {
-    final cands = <(double, double)>[]; // açı, maliyet
+    final cands = <(double, double, int)>[]; // açı, maliyet, cep
     for (final b in balls.skip(1)) {
       if (!b.live || !m.legalFirst(balls, seat, b.id)) continue;
       for (final pk in kPockets) {
@@ -372,7 +412,7 @@ class PoolScore {
         if (al < 1) continue;
         final cut = math.acos(((ax * dx + ay * dy) / (al * dist)).clamp(-1.0, 1.0));
         if (cut > 1.3) continue;
-        cands.add((math.atan2(ay, ax), cut * 400 + dist + al * 0.5));
+        cands.add((math.atan2(ay, ax), cut * 400 + dist + al * 0.5, kPockets.indexOf(pk)));
       }
     }
     if (cands.isEmpty) {
@@ -387,7 +427,7 @@ class PoolScore {
           near = b;
         }
       }
-      if (near != null) cands.add((math.atan2(near.y - sp.$2, near.x - sp.$1), 0.0));
+      if (near != null) cands.add((math.atan2(near.y - sp.$2, near.x - sp.$1), 0.0, -1));
     }
     cands.sort((a, b) => a.$2.compareTo(b.$2));
     for (final c in cands.take(4)) {
@@ -399,7 +439,7 @@ class PoolScore {
           ..live = true;
         final v = poolVelocity(c.$1, pw);
         final o = resolvePoolShot(copy, v.$1, v.$2);
-        final m2 = m.copy();
+        final m2 = m.copy()..called = onEight ? c.$3 : -1;
         m2.apply(seat, o, copy);
         var s = 6.0 * (m2.potted(copy, seat) - before) - pw;
         if (m2.winner == seat) s += 1000;
@@ -408,7 +448,7 @@ class PoolScore {
         if (m2.ballInHand && m2.turn != seat) s -= 40;
         if (s > bestScore) {
           bestScore = s;
-          best = (c.$1, pw, sp.$1, sp.$2);
+          best = (c.$1, pw, sp.$1, sp.$2, c.$3);
         }
       }
     }
@@ -418,7 +458,10 @@ class PoolScore {
   final angle = best.$1 + (r.nextDouble() - r.nextDouble()) * noise;
   final power = clampD(best.$2 + (r.nextDouble() - 0.5) * noise, 0.2, 1.0);
   final v = poolVelocity(angle, power);
-  return (v.$1, v.$2, best.$3, best.$4);
+  // 8'e oynarken bir cep söylenmeli: güvenli oyunda 8'e en yakın cep.
+  var call = onEight ? best.$5 : -1;
+  if (onEight && call < 0) call = pocketOf(balls.firstWhere((b) => b.id == 8));
+  return (v.$1, v.$2, best.$3, best.$4, call);
 }
 
 const _tYou = ['Sen', 'You', 'Du', 'Tú', 'Vous', 'أنت', 'تو', 'את/ה', 'آپ', 'Вы', 'Ви', 'Ty', 'Ty', 'Tu', 'Te', 'Εσύ', 'Tu', 'Você', 'Jij', 'Du', 'Du', 'Du', 'Sinä', 'あなた', '나', '你', 'आप', 'আপনি', 'Kamu', 'Anda', 'คุณ', 'Bạn', 'Ikaw'];
@@ -427,6 +470,8 @@ const _tYourTurn = ['Senin sıran', 'Your turn', 'Du bist dran', 'Tu turno', 'À
 const _tRivalTurn = ['Rakibin sırası', 'Rival’s turn', 'Gegner ist dran', 'Turno del rival', 'Tour de l’adversaire', 'دور الخصم', 'نوبت حریف', 'תור היריב', 'حریف کی باری', 'Ход соперника', 'Хід суперника', 'Ruch rywala', 'Na tahu je soupeř', 'Rândul adversarului', 'Az ellenfél jön', 'Σειρά του αντιπάλου', 'Tocca all’avversario', 'Vez do rival', 'Beurt van tegenstander', 'Motståndarens tur', 'Modstanderens tur', 'Motstanderens tur', 'Vastustajan vuoro', '相手の番', '상대 차례', '对手回合', 'प्रतिद्वंद्वी की बारी', 'প্রতিদ্বন্দ্বীর পালা', 'Giliran lawan', 'Giliran lawan', 'ตาของคู่แข่ง', 'Lượt đối thủ', 'Turno ng kalaban'];
 
 const _tBallInHand = ['Elde top: beyazı sürükleyip yerleştir', 'Ball in hand: drag the cue ball', 'Ball in Hand: weiße Kugel ziehen', 'Bola en mano: arrastra la blanca', 'Bille en main : déplacez la blanche', 'الكرة في اليد: اسحب الكرة البيضاء', 'توپ در دست: توپ سفید را بکشید', 'כדור ביד: גררו את הכדור הלבן', 'گیند ہاتھ میں: سفید گیند گھسیٹیں', 'Шар в руке: перетащите биток', 'Куля в руці: перетягніть биток', 'Bila z ręki: przeciągnij białą', 'Koule v ruce: přetáhněte bílou', 'Bila în mână: trage bila albă', 'Kézben a golyó: húzd a fehéret', 'Μπάλα στο χέρι: σύρε τη λευκή', 'Palla in mano: trascina la bianca', 'Bola na mão: arraste a branca', 'Bal in hand: sleep de witte bal', 'Fri boll: dra den vita bollen', 'Fri bold: træk den hvide kugle', 'Ball i hånd: dra den hvite kula', 'Pallo kädessä: vedä valkoista', '手球：白球をドラッグして置く', '프리볼: 흰 공을 끌어 놓으세요', '自由球：拖动白球摆放', 'हाथ में गेंद: सफ़ेद गेंद खींचें', 'হাতে বল: সাদা বল টেনে রাখো', 'Bola di tangan: seret bola putih', 'Bola di tangan: seret bola putih', 'ฟรีบอล: ลากลูกขาวไปวาง', 'Bóng trong tay: kéo bi trắng', 'Bola sa kamay: i-drag ang puting bola'];
+
+const _tCallPocket = ['8 için cep seç: cebe dokun', 'Call the pocket for the 8: tap a pocket', 'Tasche für die 8 ansagen: tippe eine Tasche an', 'Canta la tronera de la 8: toca una tronera', 'Annoncez la poche de la 8 : touchez une poche', 'حدّد جيب الكرة 8: المس جيباً', 'جیب توپ ۸ را انتخاب کن: روی جیب بزن', 'הכריזו על הכיס ל-8: הקישו על כיס', '8 کے لیے پاکٹ چنیں: پاکٹ چھوئیں', 'Закажите лузу для 8: нажмите на лузу', 'Замовте лузу для 8: торкніться лузи', 'Wskaż łuzę dla 8: dotknij łuzy', 'Ohlas kapsu pro 8: klepni na kapsu', 'Anunță buzunarul pentru 8: atinge un buzunar', 'Mondd be a 8-as lyukát: koppints egy lyukra', 'Δήλωσε τρύπα για την 8: πάτα μια τρύπα', 'Chiama la buca per la 8: tocca una buca', 'Escolha a caçapa da 8: toque numa caçapa', 'Kies de pocket voor de 8: tik op een pocket', 'Välj hål för 8:an: tryck på ett hål', 'Meld hul til 8’eren: tryk på et hul', 'Meld hull for 8-eren: trykk på et hull', 'Ilmoita pussi 8:lle: napauta pussia', '8番のポケットを指定：ポケットをタップ', '8번 공 포켓 지정: 포켓을 누르세요', '为8号球指定袋口：点一个袋口', '8 के लिए पॉकेट चुनें: पॉकेट छुएँ', '৮-এর পকেট বলো: একটি পকেট ছোঁও', 'Pilih lubang untuk bola 8: ketuk lubang', 'Pilih poket untuk bola 8: ketik poket', 'เลือกหลุมสำหรับลูก 8: แตะหลุม', 'Chọn lỗ cho bi 8: chạm vào lỗ', 'Tawagin ang bulsa para sa 8: i-tap ang bulsa'];
 
 /// Çevrimiçi atış saati (sn).
 const kPoolShotSeconds = 30;
@@ -473,6 +518,10 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
   bool _done = false;
   double _cx = 500, _cy = 1250;
 
+  // 8 için söylenen cep (bu cihazın oyuncusu) ve atışın cebi
+  int _call = -1;
+  int _shotCall = -1;
+
   // nişan / elde top
   Offset? _press;
   bool _placing = false;
@@ -515,7 +564,10 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
       return;
     }
     final s = PoolShot.decode(mv);
-    if (s != null && applyPoolLayout(sim.balls, s.layout)) match.apply(seat, s.outcome, sim.balls);
+    if (s != null && applyPoolLayout(sim.balls, s.layout)) {
+      match.called = s.call;
+      match.apply(seat, s.outcome, sim.balls);
+    }
   }
 
   @override
@@ -582,7 +634,8 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
           _lastVx = v.$1;
           _lastVy = v.$2;
           _shots++;
-          _start(me, v.$1, v.$2, v.$3, v.$4);
+          _call = v.$5;
+          _start(me, v.$1, v.$2, v.$3, v.$4, call: v.$5);
         });
       }
       if (_timed) setState(() {});
@@ -610,14 +663,15 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
         _botBusy = false;
         _lastVx = v.$1;
         _lastVy = v.$2;
-        _start(opp, v.$1, v.$2, v.$3, v.$4);
+        _start(opp, v.$1, v.$2, v.$3, v.$4, call: v.$5);
       });
     }
     if (_timed) setState(() {});
   }
 
-  void _start(int shooter, double vx, double vy, double cx, double cy, {PoolShot? incoming}) {
+  void _start(int shooter, double vx, double vy, double cx, double cy, {PoolShot? incoming, int call = -1}) {
     _shooter = shooter;
+    _shotCall = incoming?.call ?? call;
     _moves++;
     _first = 0;
     _rail = false;
@@ -660,11 +714,13 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
       // rakip geri dönünce (uygulama kapanıp açılınca) geçmişte bu vuruşlar da
       // olur; eskiden yazılmıyordu ve dönen oyuncunun masası ayrışıyordu.
       if (l != null && _remoteOpp && (_shooter == me || (_shooter == opp && l.dropped.contains(opp)))) {
-        final msg = PoolShot(_lastVx, _lastVy, _cx, _cy, o.first, o.ids, layout, rail: o.rail).encode();
+        final msg = PoolShot(_lastVx, _lastVy, _cx, _cy, o.first, o.ids, layout, rail: o.rail, call: _shotCall).encode();
         unawaited((_shooter == me ? l.send(msg) : l.send(msg, asSeat: opp)).catchError((Object _) {}));
       }
     }
+    match.called = _shotCall;
     match.apply(_shooter, o, sim.balls);
+    _call = -1;
     if (match.last.isNotEmpty) sim.say(match.last);
     widget.ctx.sfx(match.last == 'FOUL' ? Sfx.error : (o.ids.any((i) => i != 0) ? Sfx.combo : Sfx.tap));
   }
@@ -685,7 +741,27 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
     _lastVy = v.$2;
     _shots++;
     final cue = sim.balls[0];
-    _start(me, v.$1, v.$2, cue.x, cue.y);
+    _start(me, v.$1, v.$2, cue.x, cue.y, call: _onEightNow ? _myCall : -1);
+  }
+
+  /// Bu cihazın oyuncusu 8'e mi oynuyor (cep söylemesi gerekir).
+  bool get _onEightNow => _canAct && match.onEight(sim.balls, me);
+
+  /// Söylenen cep; seçilmediyse 8'e en yakın cep.
+  int get _myCall {
+    if (_call < 0) _call = pocketOf(sim.balls.firstWhere((b) => b.id == 8));
+    return _call;
+  }
+
+  void _tapUp(Offset p) {
+    if (!_onEightNow) return;
+    for (var i = 0; i < kPockets.length; i++) {
+      if ((p - Offset(kPockets[i][0], kPockets[i][1])).distance < 90) {
+        setState(() => _call = i);
+        widget.ctx.sfx(Sfx.tap);
+        return;
+      }
+    }
   }
 
   void _finish() {
@@ -756,7 +832,7 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
         Flexible(child: _chip(me, Strings.pick(_tYou, lang), myTurn)),
         Expanded(
           child: Text(
-            Strings.pick(hand ? _tBallInHand : (myTurn ? _tYourTurn : _tRivalTurn), lang),
+            Strings.pick(hand ? _tBallInHand : (_onEightNow ? _tCallPocket : (myTurn ? _tYourTurn : _tRivalTurn)), lang),
             textAlign: TextAlign.center,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -796,6 +872,7 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
               height: kWorldH,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
+                onTapUp: (d) => _tapUp(d.localPosition),
                 onPanStart: (d) => _panStart(d.localPosition),
                 onPanUpdate: (d) => _panUpdate(d.localPosition),
                 onPanEnd: (_) => _panEnd(),
@@ -803,7 +880,7 @@ class _PoolDuelViewState extends State<PoolDuelView> with SingleTickerProviderSt
                   _press = null;
                   _placing = false;
                 },
-                child: CustomPaint(painter: _PoolPainter(sim, palette, myTurn && !_animating && !_done, hand, _now)),
+                child: CustomPaint(painter: _PoolPainter(sim, palette, myTurn && !_animating && !_done, hand, _now, _onEightNow ? _myCall : -1)),
               ),
             ),
           ),
@@ -855,7 +932,10 @@ class _PoolPainter extends CustomPainter {
   final bool aim;
   final bool hand;
   final int now;
-  _PoolPainter(this.sim, this.palette, this.aim, this.hand, this.now);
+
+  /// 8 için söylenen cep (gösterilir); -1 yok.
+  final int call;
+  _PoolPainter(this.sim, this.palette, this.aim, this.hand, this.now, this.call);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -864,6 +944,19 @@ class _PoolPainter extends CustomPainter {
     if (!aim) sim.phase = 1;
     paintShot(canvas, sim, palette, 0);
     sim.phase = phase;
+    if (call >= 0) {
+      // Söylenen cep: 8 topu simgesi ve halka.
+      final p = Offset(kPockets[call][0], kPockets[call][1]);
+      final k = (math.sin(now / 200) + 1) / 2;
+      canvas.drawCircle(
+          p,
+          kPocketR + 8 + k * 6,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 6
+            ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.6 + 0.4 * k));
+      paintPoolBall(canvas, p, 16, 8, shadow: false);
+    }
     if (hand) {
       // Elde top: beyazın çevresinde nabız gibi atan halka.
       final cue = sim.balls[0];
